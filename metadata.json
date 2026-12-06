@@ -1,0 +1,6 @@
+{
+  "name": "TopicBank",
+  "description": "Categorize questions into your own custom topics and save them in organized databases.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

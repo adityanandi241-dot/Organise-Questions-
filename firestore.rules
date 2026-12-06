@@ -1,0 +1,149 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && isValidId(userId)
+        && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: Topic (synchronized verbatim with firebase-blueprint.json)
+    function isValidTopic(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'description', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.description is string
+        && data.description.size() >= 0
+        && data.description.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Question (synchronized verbatim with firebase-blueprint.json)
+    function isValidQuestion(data, userId) {
+      return data.keys().hasAll(['ownerId', 'text', 'topicId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'text', 'topicId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 2000
+        && data.topicId is string
+        && data.topicId.size() >= 0
+        && data.topicId.size() <= 128
+        && data.topicId.matches('^(|[a-zA-Z0-9_\\-]+)$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Referential & Atomic Consistency Guard
+    function topicExistsForUser(userId, topicId) {
+      return topicId == ''
+        || existsAfter(/databases/$(database)/documents/users/$(userId)/topics/$(topicId));
+    }
+
+    // User-owned Topic Databases
+    match /users/{userId}/topics/{topicId} {
+      allow get: if isVerifiedOwner(userId)
+        && isValidId(topicId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(topicId)
+        && isValidTopic(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(topicId)
+        && isValidTopic(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['description', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(topicId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // User-owned Categorized Questions
+    match /users/{userId}/questions/{questionId} {
+      allow get: if isVerifiedOwner(userId)
+        && isValidId(questionId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(questionId)
+        && isValidQuestion(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && topicExistsForUser(userId, incoming().topicId);
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(questionId)
+        && isValidQuestion(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['topicId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['text', 'topicId', 'updatedAt'])
+        )
+        && topicExistsForUser(userId, incoming().topicId);
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(questionId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
